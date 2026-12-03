@@ -1,13 +1,182 @@
-#!/bin/sh
+#!/usr/bin/env bash
 
-# Reminder: use the command 'xrandr' to see what
-# monitors are available.
+# Set the default values for the flags
+EXTERNAL_MONITOR=false
+MOBILE_MONITOR=false
+RESET_MONITORS=false
+LIST_MONITORS=false
+DISPLAY_HELP=false
 
-xrandr --output DP1 --above eDP1 --auto
+# Check for flags
+for arg in "$@"; do
+  case $arg in
+    --external-monitor)
+      EXTERNAL_MONITOR=true
+      ;;
+    --mobile-monitor)
+      MOBILE_MONITOR=true
+      ;;
+    --reset-monitors)
+      RESET_MONITORS=true
+      ;;
+    --list-monitors)
+      LIST_MONITORS=true
+      ;;
+    --help)
+      DISPLAY_HELP=true
+      ;;
+  esac
+done
 
-# Either command leads to connecting the
-# two displays together so that the external display
-# (display name like DP1) is above the laptop display
-# (display name: eDP1). This means that you can move
-# the cursor off the top of the laptop and onto
-# the external display.
+# Display the main help message if the --help flag is set
+if [ "$DISPLAY_HELP" == true ]; then
+  echo ""
+  echo " Usage: connect-external-monitor [options]"
+  echo "󰇀 One or both of --external-monitor or --mobile-monitor is required"
+  echo ""
+  echo " Options:"
+  echo "  --external-monitor Connect an external monitor (i.e., a 27 inch 4K screen) above the main screen"
+  echo "  --mobile-monitor   Connect a mobile monitor (i.e., a tablet or small screen) to the right of the main screen"
+  echo "  --reset-monitors   Reset the monitors to the default configuration using main screen"
+  echo "  --list-monitors    List the connected monitors and their modes"
+  echo "  --help             Display this help message"
+  exit 0
+fi
+
+# Define the name of the command that is
+# being run (i.e., the name of this script)
+COMMAND_NAME="connect-external-monitor"
+
+# Require at least one argument
+if [ "$EXTERNAL_MONITOR" == false ] && [ "$MOBILE_MONITOR" == false ] && [ "$RESET_MONITORS" == false ] && [ "$LIST_MONITORS" == false ] && [ "$DISPLAY_HELP" == false ]; then
+  echo "󰇀 You must run this script with at least one command-line argument!"
+  echo "󰇀 Examples: $COMMAND_NAME --external-monitor --mobile-monitor"
+  echo "            $COMMAND_NAME --external-monitor"
+  echo "            $COMMAND_NAME --mobile-monitor"
+  echo "            $COMMAND_NAME --reset-monitors"
+  echo "󰇀 Run '$COMMAND_NAME --help' for more information."
+  exit 1
+fi
+
+# Run the reset command if the --reset-monitors flag is set
+if [ "$RESET_MONITORS" == true ]; then
+  xrandr -s 0
+  exit 0
+fi
+
+# Run the listing command if the --list-monitors flag is set
+if [ "$LIST_MONITORS" == true ]; then
+  xrandr
+  exit 0
+fi
+
+# Get all connected displays
+CONNECTED_DISPLAYS=$(xrandr | grep ' connected' | awk '{print $1}')
+
+# Prompt for external and/or mobile monitor using FZF if requested
+EXTERNAL_MONITOR_NAME=""
+MOBILE_MONITOR_NAME=""
+
+if [ "$EXTERNAL_MONITOR" == true ]; then
+  EXTERNAL_MONITOR_NAME=$(echo "$CONNECTED_DISPLAYS" | fzf --prompt " Select external monitor (above laptop): ")
+fi
+
+if [ "$MOBILE_MONITOR" == true ]; then
+  MOBILE_MONITOR_NAME=$(echo "$CONNECTED_DISPLAYS" | fzf --prompt " Select mobile monitor (right of laptop): ")
+fi
+
+# Always keep the laptop's built-in display name (commonly eDP-1, but detect it)
+LAPTOP_DISPLAY=$(xrandr | grep ' connected' | grep -E 'eDP|LVDS' | awk '{print $1}' | head -n1)
+
+# Build a list of all outputs to turn off those not selected
+ALL_OUTPUTS=($CONNECTED_DISPLAYS)
+OUTPUTS_TO_OFF=()
+for out in "${ALL_OUTPUTS[@]}"; do
+  if [ "$out" != "$LAPTOP_DISPLAY" ] && [ "$out" != "$EXTERNAL_MONITOR_NAME" ] && [ "$out" != "$MOBILE_MONITOR_NAME" ]; then
+    OUTPUTS_TO_OFF+=("$out")
+  fi
+done
+
+# ---- geometry ---------------------------------------------------------------
+#
+# All of the numbers below are physical pixels in the one X11 framebuffer;
+# nothing here is scaled by the 2x device pixel ratio.
+#
+# THE ONE RULE: no two screens may overlap. xrandr accepts overlapping --pos
+# values without complaint, and on this machine (i3 + quickshell 0.3.0 under
+# X11) an 80px overlap is not merely cosmetic:
+#
+#   DP-2 was placed at +3280+2160 while the laptop spans 480..3360, so they
+#   shared a 80px vertical strip. i3 then filed the mobile monitor's
+#   quickshell bar under the *laptop's* dock area, stacked below the laptop's
+#   own bar: two bars at the top of the laptop, none on the mobile monitor,
+#   plus the laptop's desktop content bleeding into the mobile monitor.
+#   Moving the mobile monitor to +3360+2160 (flush against the laptop's right
+#   edge) fixed all four symptoms at once, with no bar restart.
+#
+# So the mobile monitor starts at the laptop's right edge, not 80px before it.
+EXTERNAL_WIDTH=3840
+EXTERNAL_HEIGHT=2160
+LAPTOP_WIDTH=2880
+LAPTOP_HEIGHT=1920
+MOBILE_WIDTH=2560
+MOBILE_HEIGHT=1600
+
+# The 4K panel anchors the layout at the origin.
+EXTERNAL_POS="0x0"
+
+# The laptop sits directly below it, centered: (3840 - 2880) / 2 = 480.
+LAPTOP_X=$(( (EXTERNAL_WIDTH - LAPTOP_WIDTH) / 2 ))
+LAPTOP_Y=$EXTERNAL_HEIGHT
+LAPTOP_POS="${LAPTOP_X}x${LAPTOP_Y}"
+
+# The mobile monitor sits to the right of the laptop with its top edge level
+# with the laptop's, i.e. it begins exactly where the laptop ends (480+2880).
+MOBILE_X=$(( LAPTOP_X + LAPTOP_WIDTH ))
+MOBILE_Y=$LAPTOP_Y
+MOBILE_POS="${MOBILE_X}x${MOBILE_Y}"
+
+# The mobile monitor on its own: the laptop is primary and at the origin, so
+# the mobile monitor begins at the laptop's right edge again (0 + 2880).
+MOBILE_ONLY_POS="${LAPTOP_WIDTH}x0"
+
+# Add a mode for the mobile monitor if needed (e.g., for tablet via weylus)
+if [ "$MOBILE_MONITOR" == true ] && [ -n "$MOBILE_MONITOR_NAME" ]; then
+  xrandr --addmode "$MOBILE_MONITOR_NAME" "${MOBILE_WIDTH}x${MOBILE_HEIGHT}"
+fi
+
+# Build the xrandr command based on selection
+XRANDR_CMD="xrandr"
+
+if [ -n "$EXTERNAL_MONITOR_NAME" ] && [ -n "$MOBILE_MONITOR_NAME" ]; then
+  # Both external and mobile selected
+  XRANDR_CMD+=" --output $EXTERNAL_MONITOR_NAME --primary --mode ${EXTERNAL_WIDTH}x${EXTERNAL_HEIGHT} --pos $EXTERNAL_POS --rotate normal"
+  XRANDR_CMD+=" --output $LAPTOP_DISPLAY --mode ${LAPTOP_WIDTH}x${LAPTOP_HEIGHT} --pos $LAPTOP_POS --rotate normal"
+  XRANDR_CMD+=" --output $MOBILE_MONITOR_NAME --mode ${MOBILE_WIDTH}x${MOBILE_HEIGHT} --pos $MOBILE_POS --rotate normal"
+elif [ -n "$EXTERNAL_MONITOR_NAME" ]; then
+  # Only external selected
+  XRANDR_CMD+=" --output $EXTERNAL_MONITOR_NAME --primary --mode ${EXTERNAL_WIDTH}x${EXTERNAL_HEIGHT} --pos $EXTERNAL_POS --rotate normal"
+  XRANDR_CMD+=" --output $LAPTOP_DISPLAY --mode ${LAPTOP_WIDTH}x${LAPTOP_HEIGHT} --pos $LAPTOP_POS --rotate normal"
+elif [ -n "$MOBILE_MONITOR_NAME" ]; then
+  # Only mobile selected
+  XRANDR_CMD+=" --output $LAPTOP_DISPLAY --primary --mode ${LAPTOP_WIDTH}x${LAPTOP_HEIGHT} --pos 0x0 --rotate normal"
+  XRANDR_CMD+=" --output $MOBILE_MONITOR_NAME --mode ${MOBILE_WIDTH}x${MOBILE_HEIGHT} --pos $MOBILE_ONLY_POS --rotate normal"
+fi
+
+# Turn off all other outputs
+for out in "${OUTPUTS_TO_OFF[@]}"; do
+  XRANDR_CMD+=" --output $out --off"
+done
+
+# Run the xrandr command if any monitor was selected
+if [ -n "$EXTERNAL_MONITOR_NAME" ] || [ -n "$MOBILE_MONITOR_NAME" ]; then
+  eval "$XRANDR_CMD"
+fi
+
+# Set the root color of the desktop
+# hsetroot -solid "#a569a5"
+# hsetroot -solid "#6E466E"
+
+# Set the root background image of the desktop
+# feh --bg-fill ~/media/images/wallpaper/Honeycomb_Mac.png
+feh --bg-fill /home/gkapfham/configure/nixos/media/wallpaper.png
